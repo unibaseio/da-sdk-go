@@ -126,7 +126,7 @@ func (c *ContractManage) UpdateEpoch() (uint64, error) {
 		return 0, err
 	}
 
-	return ei.Current(&bind.CallOpts{From: c.From()})
+	return ei.Current(&bind.CallOpts{From: c.From(), Context: ctx})
 }
 
 func (c *ContractManage) RegisterNode(_typ uint8, val *big.Int) error {
@@ -147,17 +147,17 @@ func (c *ContractManage) RegisterNode(_typ uint8, val *big.Int) error {
 	// startup took this path on an already-active node).
 	from := c.From()
 	if val == nil {
-		isActive, _, err := ni.Check(&bind.CallOpts{From: from}, from, _typ)
+		isActive, _, err := ni.Check(&bind.CallOpts{From: from, Context: ctx}, from, _typ)
 		if err == nil && isActive {
 			com.Logger.Debugf("%s already pledge enough money in type %d", from, _typ)
 			return nil
 		}
 
-		pval, err := ni.MinStakeOf(&bind.CallOpts{From: from}, _typ)
+		pval, err := ni.MinStakeOf(&bind.CallOpts{From: from, Context: ctx}, _typ)
 		if err != nil {
 			return err
 		}
-		pinfo, err := ni.NodeInfoOf(&bind.CallOpts{From: from}, from)
+		pinfo, err := ni.NodeInfoOf(&bind.CallOpts{From: from, Context: ctx}, from)
 		if err != nil {
 			return err
 		}
@@ -369,7 +369,7 @@ func (c *ContractManage) AddReplica(rc types.ReplicaCore, pf []byte) error {
 	if err != nil {
 		return err
 	}
-	_pi, err := fi.GetPIndex(&bind.CallOpts{From: from}, pbyte)
+	_pi, err := fi.GetPIndex(&bind.CallOpts{From: from, Context: ctx}, pbyte)
 	if err != nil {
 		return err
 	}
@@ -378,7 +378,7 @@ func (c *ContractManage) AddReplica(rc types.ReplicaCore, pf []byte) error {
 		return fmt.Errorf("%s is not on chain", rc.Piece)
 	}
 
-	_ri, err := fi.GetRIndex(&bind.CallOpts{From: from}, rb)
+	_ri, err := fi.GetRIndex(&bind.CallOpts{From: from, Context: ctx}, rb)
 	if err != nil {
 		return err
 	}
@@ -549,12 +549,12 @@ func (c *ContractManage) CheckRSChallenge(_pn, _rn string, _pri uint8) error {
 	}
 
 	from := c.From()
-	_pi, err := piece.GetPIndex(&bind.CallOpts{From: from}, pname)
+	_pi, err := piece.GetPIndex(&bind.CallOpts{From: from, Context: ctx}, pname)
 	if err != nil {
 		return err
 	}
 
-	_ri, err := piece.GetRIndex(&bind.CallOpts{From: from}, rname)
+	_ri, err := piece.GetRIndex(&bind.CallOpts{From: from, Context: ctx}, rname)
 	if err != nil {
 		return err
 	}
@@ -771,7 +771,7 @@ func (c *ContractManage) TestProveRS(ver, rsn, rsk uint8, pub []*big.Int, _pf []
 		return err
 	}
 
-	ok, err := rsv.Verify(&bind.CallOpts{From: com.Base}, _pf, pub)
+	ok, err := rsv.Verify(&bind.CallOpts{From: com.Base, Context: ctx}, _pf, pub)
 	if err != nil {
 		return err
 	}
@@ -796,11 +796,11 @@ func (c *ContractManage) TestProveEpoch(_key string, pub []*big.Int, _pf []byte)
 	vt := new(big.Int)
 	switch _key {
 	case "kzg":
-		vt, err = ev.INKZGVK(&bind.CallOpts{From: com.Base})
+		vt, err = ev.INKZGVK(&bind.CallOpts{From: com.Base, Context: ctx})
 	case "mul":
-		vt, err = ev.INMULVK(&bind.CallOpts{From: com.Base})
+		vt, err = ev.INMULVK(&bind.CallOpts{From: com.Base, Context: ctx})
 	case "add":
-		vt, err = ev.INADDVK(&bind.CallOpts{From: com.Base})
+		vt, err = ev.INADDVK(&bind.CallOpts{From: com.Base, Context: ctx})
 	default:
 		return fmt.Errorf("unsupported inner circuit: %s", _key)
 	}
@@ -818,7 +818,7 @@ func (c *ContractManage) TestProveEpoch(_key string, pub []*big.Int, _pf []byte)
 		if err != nil {
 			return err
 		}
-		ok, err := pv.Verify(&bind.CallOpts{From: com.Base}, _pf, pub)
+		ok, err := pv.Verify(&bind.CallOpts{From: com.Base, Context: ctx}, _pf, pub)
 		if err != nil {
 			return err
 		}
@@ -830,7 +830,7 @@ func (c *ContractManage) TestProveEpoch(_key string, pub []*big.Int, _pf []byte)
 		if err != nil {
 			return err
 		}
-		ok, err := pv.Verify(&bind.CallOpts{From: com.Base}, _pf, pub)
+		ok, err := pv.Verify(&bind.CallOpts{From: com.Base, Context: ctx}, _pf, pub)
 		if err != nil {
 			return err
 		}
@@ -842,7 +842,7 @@ func (c *ContractManage) TestProveEpoch(_key string, pub []*big.Int, _pf []byte)
 		if err != nil {
 			return err
 		}
-		ok, err := pv.Verify(&bind.CallOpts{From: com.Base}, _pf, pub)
+		ok, err := pv.Verify(&bind.CallOpts{From: com.Base, Context: ctx}, _pf, pub)
 		if err != nil {
 			return err
 		}
