@@ -11,6 +11,11 @@ import (
 // a node whose blocks are: latest 100, safe 90, finalized 50; tags off when
 // noTags (answers the tag requests with a JSON-RPC error)
 func tagNode(t *testing.T, noTags bool) *ContractManage {
+	return tagNodeGenesis(t, noTags, false)
+}
+
+// genesisTags: the tags answer block 0, as anvil does without an L1
+func tagNodeGenesis(t *testing.T, noTags, genesisTags bool) *ContractManage {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -36,6 +41,8 @@ func tagNode(t *testing.T, noTags bool) *ContractManage {
 			var tag string
 			json.Unmarshal(req.Params[0], &tag)
 			switch {
+			case genesisTags && (tag == "safe" || tag == "finalized"):
+				resp["result"] = header("0x0")
 			case noTags && (tag == "safe" || tag == "finalized"):
 				resp["error"] = map[string]interface{}{"code": -32602, "message": "invalid block number"}
 			case tag == "safe":
@@ -79,6 +86,10 @@ func TestSyncHead(t *testing.T) {
 		if err != nil || got != c.want {
 			t.Errorf("SYNC_CONFIRM=%q noTags=%v: %d %v, want %d", c.confirm, c.noTags, got, err, c.want)
 		}
+	}
+	t.Setenv("SYNC_CONFIRM", "")
+	if got, err := tagNodeGenesis(t, false, true).SyncHead(t.Context()); err != nil || got != 95 {
+		t.Errorf("anvil-like node: %d %v, want 95", got, err)
 	}
 	t.Setenv("SYNC_CONFIRM", "soon")
 	if _, err := tagNode(t, false).SyncHead(t.Context()); err == nil {

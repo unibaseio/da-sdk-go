@@ -25,8 +25,8 @@ import (
 //   - "finalized": L1-finalized (~20 min behind);
 //   - "latest": the head itself;
 //   - a number n: n blocks behind the head.
-// An RPC that does not know the safe/finalized tags falls back to the head
-// less legacyConfirm blocks (warned once).
+// An RPC that does not know the safe/finalized tags, or answers genesis for
+// them (anvil), falls back to the head less legacyConfirm blocks (warned once).
 
 const legacyConfirm = 5
 
@@ -70,10 +70,15 @@ func (c *ContractManage) SyncHead(ctx context.Context) (uint64, error) {
 		return 0, err
 	}
 	h, err := cl.HeaderByNumber(ctx, big.NewInt(int64(tag)))
-	if err == nil && h != nil && h.Number != nil {
+	if err == nil && h != nil && h.Number != nil && h.Number.Sign() > 0 {
 		return h.Number.Uint64(), nil
 	}
-	if err != nil && !isTagUnsupported(err) {
+	// block 0 for the tag: a node that does not track it (anvil without an
+	// L1); following it would stop the sync at genesis
+	if err == nil {
+		err = fmt.Errorf("the %s block is genesis", tag)
+	}
+	if !isTagUnsupported(err) {
 		c.rotateFilterRPC()
 		return 0, err
 	}
@@ -95,5 +100,5 @@ func isTagUnsupported(err error) bool {
 		return true // a JSON-RPC error answer, not a transport failure
 	}
 	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "invalid block") || strings.Contains(s, "not supported") || strings.Contains(s, "unknown block")
+	return strings.Contains(s, "invalid block") || strings.Contains(s, "not supported") || strings.Contains(s, "unknown block") || strings.Contains(s, "is genesis")
 }
