@@ -27,6 +27,7 @@ type rsNet struct {
 	shards map[string][]byte // name -> bytes the stores/stream serve
 	gwRec  types.PieceReceipt
 	stRec  types.PieceReceipt
+	file   *types.FileReceipt // served at /v1/files/ when set
 }
 
 var rsStore = common.HexToAddress("0x5")
@@ -104,6 +105,8 @@ func newRSNet(t *testing.T) *rsNet {
 		switch {
 		case r.URL.Path == "/v1/pieces/p":
 			json.NewEncoder(w).Encode(n6.gwRec)
+		case strings.HasPrefix(r.URL.Path, "/v1/files/") && n6.file != nil:
+			json.NewEncoder(w).Encode(n6.file)
 		case r.URL.Path == "/v1/edges":
 			json.NewEncoder(w).Encode(map[string]any{"items": []types.EdgeReceipt{edge}})
 		case strings.HasPrefix(r.URL.Path, "/v1/edges/"):

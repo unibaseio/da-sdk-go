@@ -25,26 +25,61 @@ import (
 )
 
 func DownloadPiece(baseUrl string, auth types.Auth, name string) (types.PieceCore, []byte, error) {
+	src, err := resolvePiece(baseUrl, auth, name)
+	if err != nil {
+		return src.pr.PieceCore, nil, err
+	}
+	pr := src.pr
+
+	res := make([][]byte, pr.Policy.N)
+	survived := make([]int, 0, pr.Policy.K)
+	for i, rep := range pr.Replicas {
+		val, err := src.fetch(baseUrl, auth, i)
+		if err != nil {
+			logger.Debugf("%s download fail: %v", rep, err)
+			continue
+		}
+		res[i] = val
+		survived = append(survived, i)
+		if len(survived) >= int(pr.Policy.K) {
+			break
+		}
+	}
+	if len(survived) < int(pr.Policy.K) {
+		return pr.PieceCore, nil, fmt.Errorf("no enough replica")
+	}
+	data, err := src.rebuild(res, survived)
+	return pr.PieceCore, data, err
+}
+
+// pieceSource is a piece's receipt resolved for download: its replica list
+// (topped up from the streamer when too few replicas are on chain) and the
+// byte length every shard must have.
+type pieceSource struct {
+	pr        types.PieceReceipt
+	streamURL string
+	shardLen  int
+}
+
+func resolvePiece(baseUrl string, auth types.Auth, name string) (pieceSource, error) {
 	logger.Debug("download piece: ", name, " from: ", baseUrl)
 	pr, err := GetPieceReceipt(baseUrl, auth, name)
+	src := pieceSource{pr: pr}
 	if err != nil {
-		return pr.PieceCore, nil, err
+		return src, err
 	}
 
 	if pr.Name != name {
-		return pr.PieceCore, nil, fmt.Errorf("receipt for piece %s names %s", name, pr.Name)
+		return src, fmt.Errorf("receipt for piece %s names %s", name, pr.Name)
 	}
 	if err := pr.Policy.Check(); err != nil {
-		return pr.PieceCore, nil, err
+		return src, err
 	}
 	if err := checkReplicaList(pr); err != nil {
-		return pr.PieceCore, nil, err
+		return src, err
 	}
 
-	res := make([][]byte, pr.Policy.N)
 	suc := 0
-	need := make([]int, 0, pr.Policy.K)
-	survived := make([]int, 0, pr.Policy.K)
 	for i, rep := range pr.Replicas {
 		if rep == "" {
 			logger.Warnf("piece %s %d is not stored", pr.Name, i)
@@ -52,7 +87,6 @@ func DownloadPiece(baseUrl string, auth types.Auth, name string) (types.PieceCor
 		}
 		suc++
 	}
-	streamURL := ""
 	if suc < int(pr.Policy.K) {
 		// Too few stored replicas: the piece's streamer may still hold its
 		// staged shards. Only its replica list is taken from it — name, policy
@@ -60,103 +94,113 @@ func DownloadPiece(baseUrl string, auth types.Auth, name string) (types.PieceCor
 		// on-chain stream of this chain (anyone can name themselves streamer).
 		er, err := GetEdge(baseUrl, auth, pr.Streamer)
 		if err != nil {
-			return pr.PieceCore, nil, err
+			return src, err
 		}
 		if len(relayStreams([]types.EdgeReceipt{er}, chaintype)) == 0 {
-			return pr.PieceCore, nil, fmt.Errorf("streamer %s of piece %s is not an on-chain stream of this chain", pr.Streamer, name)
+			return src, fmt.Errorf("streamer %s of piece %s is not an on-chain stream of this chain", pr.Streamer, name)
 		}
-		streamURL = er.ExposeURL
-		spr, err := GetPieceReceipt(streamURL, auth, name)
+		src.streamURL = er.ExposeURL
+		spr, err := GetPieceReceipt(src.streamURL, auth, name)
 		if err != nil {
-			return pr.PieceCore, nil, err
+			return src, err
 		}
 		if spr.Name != name {
-			return pr.PieceCore, nil, fmt.Errorf("streamer answered for %s, asked for %s", spr.Name, name)
+			return src, fmt.Errorf("streamer answered for %s, asked for %s", spr.Name, name)
 		}
 		spr.PieceCore = pr.PieceCore
 		if err := checkReplicaList(spr); err != nil {
-			return pr.PieceCore, nil, err
+			return src, err
 		}
-		pr.Replicas, pr.StoredOn, err = mergeStreamerReplicas(pr, spr)
+		src.pr.Replicas, src.pr.StoredOn, err = mergeStreamerReplicas(pr, spr)
 		if err != nil {
-			return pr.PieceCore, nil, err
+			return src, err
 		}
 	}
 
 	// every shard of the piece has the length the encoder gave it, fixed by the
 	// gateway's Size and K: a store cannot set it by answering first
-	shardLen, err := pieceShardLen(pr.PieceCore)
+	src.shardLen, err = pieceShardLen(pr.PieceCore)
+	return src, err
+}
+
+// fetch downloads the shard of slot i, refusing one of the wrong length.
+func (src pieceSource) fetch(baseUrl string, auth types.Auth, i int) ([]byte, error) {
+	rep := src.pr.Replicas[i]
+	if rep == "" {
+		return nil, fmt.Errorf("slot %d is not stored", i)
+	}
+	val, err := downloadReplica(baseUrl, src.streamURL, auth, rep, src.pr.StoredOn[i], int64(src.shardLen))
 	if err != nil {
-		return pr.PieceCore, nil, err
+		return nil, err
 	}
+	if len(val) != src.shardLen {
+		return nil, fmt.Errorf("replica %s has %d bytes, want %d", rep, len(val), src.shardLen)
+	}
+	return val, nil
+}
 
-	suc = 0
-	for i, rep := range pr.Replicas {
-		val, err := downloadReplica(baseUrl, streamURL, auth, rep, pr.StoredOn[i], int64(shardLen))
-		if err == nil && len(val) != shardLen {
-			err = fmt.Errorf("replica %s has %d bytes, want %d", rep, len(val), shardLen)
-		}
-		if err != nil {
-			if i < int(pr.Policy.K) {
-				need = append(need, i)
-			}
-			logger.Debugf("%s download fail: %v", rep, err)
-			continue
-		}
-
-		res[i] = val
-		suc++
-		survived = append(survived, i)
-		if suc >= int(pr.Policy.K) {
-			break
+// rebuild recovers the piece from the shards in res at survived (ascending,
+// at least K): missing data shards are rebuilt from the first K survivors.
+func (src pieceSource) rebuild(res [][]byte, survived []int) ([]byte, error) {
+	pr := src.pr
+	k := int(pr.Policy.K)
+	survived = survived[:k]
+	have := make(map[int]bool, k)
+	for _, i := range survived {
+		have[i] = true
+	}
+	var need []int
+	for i := 0; i < k; i++ {
+		if !have[i] {
+			need = append(need, i)
 		}
 	}
-	if suc < int(pr.Policy.K) {
-		return pr.PieceCore, nil, fmt.Errorf("no enough replica")
+	data := make([][]byte, k)
+	for i := 0; i < k; i++ {
+		data[i] = res[i]
 	}
 	// repair
 	if len(need) > 0 {
-		slen := shardLen / bls.PadSize
+		slen := src.shardLen / bls.PadSize
 		for _, v := range need {
-			res[v] = make([]byte, 0, slen*bls.PadSize)
+			data[v] = make([]byte, 0, slen*bls.PadSize)
 		}
 
-		rs, err := erasure.NewRS(int(pr.Policy.N), int(pr.Policy.K))
+		rs, err := erasure.NewRS(int(pr.Policy.N), k)
 		if err != nil {
-			return pr.PieceCore, nil, err
+			return nil, err
 		}
 		re, err := rs.NewReconst(survived)
 		if err != nil {
-			return pr.PieceCore, nil, err
+			return nil, err
 		}
-		encoded := make([][]byte, int(pr.Policy.K))
+		encoded := make([][]byte, k)
 		for i := 0; i < slen; i++ {
-			for j := 0; j < int(pr.Policy.K); j++ {
+			for j := 0; j < k; j++ {
 				encoded[j] = res[survived[j]][i*bls.PadSize : (i+1)*bls.PadSize]
 			}
 			par, err := re.Encode(encoded, need)
 			if err != nil {
-				return pr.PieceCore, nil, err
+				return nil, err
 			}
 			for i, v := range need {
-				res[v] = append(res[v], par[i]...)
+				data[v] = append(data[v], par[i]...)
 			}
 		}
 	}
 
 	pbyte := make([]byte, 0, pr.Size)
-	for i := 0; i < int(pr.Policy.K); i++ {
-		data, err := bls.Unpad(res[i])
+	for i := 0; i < k; i++ {
+		d, err := bls.Unpad(data[i])
 		if err != nil {
-			return pr.PieceCore, nil, err
+			return nil, err
 		}
-		pbyte = append(pbyte, data...)
+		pbyte = append(pbyte, d...)
 	}
 	if pr.Size < 0 || int64(len(pbyte)) < pr.Size {
-		return pr.PieceCore, nil, fmt.Errorf("piece %s rebuilt to %d bytes, receipt says %d", name, len(pbyte), pr.Size)
+		return nil, fmt.Errorf("piece %s rebuilt to %d bytes, receipt says %d", pr.Name, len(pbyte), pr.Size)
 	}
-
-	return pr.PieceCore, pbyte[:pr.Size], nil
+	return pbyte[:pr.Size], nil
 }
 
 // pieceShardLen is the byte length of each of a piece's N shards, as the
@@ -320,7 +364,16 @@ func DownloadPieceAndSaveVerified(baseUrl string, auth types.Auth, com string, k
 	}
 	if verify != nil {
 		if err := verify(pc, resByte); err != nil {
-			return fmt.Errorf("piece %s: %w", com, err)
+			// one store's garbage shard is enough to fail the check: fetch
+			// again checking the shards against each other (F14)
+			logger.Warnf("piece %s: %v; fetching again with every shard checked", com, err)
+			pc, resByte, err = DownloadPieceChecked(baseUrl, auth, com)
+			if err != nil {
+				return err
+			}
+			if err := verify(pc, resByte); err != nil {
+				return fmt.Errorf("piece %s: %w", com, err)
+			}
 		}
 	}
 
@@ -369,13 +422,32 @@ func CheckFileParallelOf(baseUrl string, auth types.Auth, name string, owner com
 	if err := checkReceiptHash(fr); err != nil {
 		return err
 	}
-	err = checkFileParallel(baseUrl, auth, fr, parallel, ks, true)
+	err = checkFileParallel(baseUrl, auth, fr, parallel, ks, true, DownloadPiece)
 	if errors.Is(err, errBadCache) {
 		logger.Warnf("%v; fetching the file again without the cache", err)
-		err = checkFileParallel(baseUrl, auth, fr, parallel, ks, false)
+		err = checkFileParallel(baseUrl, auth, fr, parallel, ks, false, DownloadPiece)
+	}
+	if errors.Is(err, ErrFileHashMismatch) {
+		logger.Warnf("%v; fetching the file again with every shard checked", err)
+		err = checkedRetry(err, checkFileParallel(baseUrl, auth, fr, parallel, ks, false, DownloadPieceChecked))
 	}
 	return err
 }
+
+// checkedRetry is the outcome of fetching a file again with every shard
+// checked after the fast fetch failed the hash (first): a retry that could not
+// be done at all (say, a piece with no shard beyond K to check against) keeps
+// first, so the caller still sees the hash mismatch.
+func checkedRetry(first, retry error) error {
+	if retry == nil || errors.Is(retry, ErrFileHashMismatch) {
+		return retry
+	}
+	return fmt.Errorf("%w (fetching again with checked shards: %v)", first, retry)
+}
+
+// pieceFetcher fetches and rebuilds one piece: DownloadPiece, or
+// DownloadPieceChecked once a fast fetch has failed the file hash.
+type pieceFetcher func(baseUrl string, auth types.Auth, name string) (types.PieceCore, []byte, error)
 
 // errBadCache marks a download that failed because of what the piece cache
 // held: the caller retries once without reading the cache.
@@ -405,8 +477,8 @@ func readCached(ks types.IPieceStore, com string) ([]byte, error) {
 }
 
 // checkFileParallel is one pass of CheckFileParallelOf, reading pieces from ks
-// only when useCache is set.
-func checkFileParallel(baseUrl string, auth types.Auth, fr types.FileReceipt, parallel int, ks types.IPieceStore, useCache bool) error {
+// only when useCache is set and fetching the rest with fetch.
+func checkFileParallel(baseUrl string, auth types.Auth, fr types.FileReceipt, parallel int, ks types.IPieceStore, useCache bool, fetch pieceFetcher) error {
 	dir, err := os.MkdirTemp("", "da-check-*")
 	if err != nil {
 		return err
@@ -437,7 +509,7 @@ func checkFileParallel(baseUrl string, auth types.Auth, fr types.FileReceipt, pa
 		go func(i int, com string) {
 			defer sm.Release(1)
 			defer wg.Done()
-			pc, data, err := DownloadPiece(baseUrl, auth, com)
+			pc, data, err := fetch(baseUrl, auth, com)
 			if err == nil {
 				p := filepath.Join(dir, strconv.Itoa(i))
 				err = os.WriteFile(p, data, 0o600)
@@ -537,8 +609,29 @@ func Download(baseUrl string, auth types.Auth, name string, ks types.IPieceStore
 // is written out, after which the fetched pieces are cached. If the check
 // fails and some pieces came from ks, those are evicted (a bad piece must not
 // keep failing every later read of every file that holds it) and the whole
-// file is fetched once more from the network.
+// file is fetched once more from the network. If the fetched file fails the
+// hash, it is fetched once more with every piece's shards checked against each
+// other (DownloadPieceChecked), so one store answering garbage does not fail
+// the download. Without a cache that second fetch is up to the caller (w
+// already holds the first one): see DownloadOfChecked.
 func DownloadOf(baseUrl string, auth types.Auth, name string, owner common.Address, ks types.IPieceStore, w io.Writer) error {
+	return downloadOf(baseUrl, auth, name, owner, ks, w, false)
+}
+
+// DownloadOfChecked is DownloadOf with every piece fetched by
+// DownloadPieceChecked: each costs one shard more than DownloadPiece, and a
+// store that answers garbage is skipped instead of failing the download. For
+// callers that write to w as bytes arrive (no cache) and retry after
+// DownloadOf failed with ErrFileHashMismatch.
+func DownloadOfChecked(baseUrl string, auth types.Auth, name string, owner common.Address, ks types.IPieceStore, w io.Writer) error {
+	return downloadOf(baseUrl, auth, name, owner, ks, w, true)
+}
+
+func downloadOf(baseUrl string, auth types.Auth, name string, owner common.Address, ks types.IPieceStore, w io.Writer, checked bool) error {
+	fetch := pieceFetcher(DownloadPiece)
+	if checked {
+		fetch = DownloadPieceChecked
+	}
 	fr, err := GetFileReceiptOf(baseUrl, name, owner)
 	if err != nil {
 		return err
@@ -547,23 +640,31 @@ func DownloadOf(baseUrl string, auth types.Auth, name string, owner common.Addre
 		return err
 	}
 	if ks == nil {
-		return streamFile(baseUrl, auth, fr, w)
+		return streamFile(baseUrl, auth, fr, w, fetch)
 	}
-	err = downloadChecked(baseUrl, auth, fr, ks, w, true)
+	err = downloadChecked(baseUrl, auth, fr, ks, w, true, fetch)
 	if errors.Is(err, errBadCache) {
 		logger.Warnf("%v; fetching the file again without the cache", err)
-		err = downloadChecked(baseUrl, auth, fr, ks, w, false)
+		err = downloadChecked(baseUrl, auth, fr, ks, w, false, fetch)
+	}
+	if !checked && errors.Is(err, ErrFileHashMismatch) && !errors.Is(err, errWritten) {
+		logger.Warnf("%v; fetching the file again with every shard checked", err)
+		err = checkedRetry(err, downloadChecked(baseUrl, auth, fr, ks, w, false, DownloadPieceChecked))
 	}
 	return err
 }
 
+// errWritten marks a hash mismatch found after the data went to w, which
+// therefore cannot be fetched again into it.
+var errWritten = errors.New("data already written")
+
 // streamFile writes the file's pieces to w as they are fetched and checks the
 // hash at the end.
-func streamFile(baseUrl string, auth types.Auth, fr types.FileReceipt, w io.Writer) error {
+func streamFile(baseUrl string, auth types.Auth, fr types.FileReceipt, w io.Writer, fetch pieceFetcher) error {
 	h := sha256.New()
 	out := io.MultiWriter(w, h)
 	for _, com := range fr.Pieces {
-		_, resByte, err := DownloadPiece(baseUrl, auth, com)
+		_, resByte, err := fetch(baseUrl, auth, com)
 		if err != nil {
 			return err
 		}
@@ -582,7 +683,7 @@ func streamFile(baseUrl string, auth types.Auth, fr types.FileReceipt, w io.Writ
 // matches. Fetched pieces are held in memory until then (as before); cached
 // ones are read again for the write and hashed again, so a cache entry that
 // changed in between is reported, not passed off as checked.
-func downloadChecked(baseUrl string, auth types.Auth, fr types.FileReceipt, ks types.IPieceStore, w io.Writer, useCache bool) error {
+func downloadChecked(baseUrl string, auth types.Auth, fr types.FileReceipt, ks types.IPieceStore, w io.Writer, useCache bool, fetch pieceFetcher) error {
 	type part struct {
 		cached bool
 		pc     types.PieceCore
@@ -600,7 +701,7 @@ func downloadChecked(baseUrl string, auth types.Auth, fr types.FileReceipt, ks t
 				continue
 			}
 		}
-		pc, resByte, err := DownloadPiece(baseUrl, auth, com)
+		pc, resByte, err := fetch(baseUrl, auth, com)
 		if err != nil {
 			return err
 		}
@@ -632,7 +733,7 @@ func downloadChecked(baseUrl string, auth types.Auth, fr types.FileReceipt, ks t
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, want) {
 		// a cached piece changed between the check and the write
-		return fmt.Errorf("file %s: written data hashes to %s, receipt says %s: %w", fr.Name, got, want, ErrFileHashMismatch)
+		return fmt.Errorf("file %s: written data hashes to %s, receipt says %s: %w: %w", fr.Name, got, want, ErrFileHashMismatch, errWritten)
 	}
 	for _, p := range parts {
 		if p.cached {

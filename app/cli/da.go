@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -298,12 +299,13 @@ func daDownloadCmd() *cli.Command {
 			// each attempt so a partial write never lingers — memory-safe for large files.
 			fp, _ := homedir.Expand(out)
 			var lastErr error
+			download, checked := sdk.DownloadOf, false
 			for attempt := 1; attempt <= 6; attempt++ {
 				f, err := os.Create(fp)
 				if err != nil {
 					return err
 				}
-				lastErr = sdk.DownloadOf(gw, au, name, owner, nil, f)
+				lastErr = download(gw, au, name, owner, nil, f)
 				f.Close()
 				if lastErr == nil {
 					if c.Bool("json") {
@@ -312,6 +314,12 @@ func daDownloadCmd() *cli.Command {
 						fmt.Fprintf(os.Stderr, "downloaded %s → %s\n", name, fp)
 					}
 					return nil
+				}
+				if errors.Is(lastErr, sdk.ErrFileHashMismatch) && !checked {
+					// a store answered garbage: fetch again checking every shard
+					fmt.Fprintf(os.Stderr, "%v; fetching again with every shard checked…\n", lastErr)
+					download, checked = sdk.DownloadOfChecked, true
+					continue
 				}
 				if !strings.Contains(lastErr.Error(), "record not found") {
 					break // a real error, not the sync-lag race
