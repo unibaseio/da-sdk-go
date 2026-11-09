@@ -192,3 +192,22 @@ func (c *ContractManage) ForgedSlotsFreed() (bool, error) {
 	}
 	return true, nil
 }
+
+// ReplicaForged reports whether replica _ri was proven forged and its slot
+// freed (Piece.forged); false on a Piece from before forged slots were freed.
+func (c *ContractManage) ReplicaForged(_ri uint64) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.TODO(), readCallTimeout())
+	defer cancel()
+	pi, err := c.NewPiece(ctx)
+	if err != nil {
+		return false, err
+	}
+	f, err := pi.Forged(&bind.CallOpts{From: com.Base, Context: ctx}, _ri)
+	if err != nil {
+		if isRevert(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return f, nil
+}
