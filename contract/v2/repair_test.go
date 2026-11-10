@@ -31,3 +31,18 @@ func TestHandleSlotLost(t *testing.T) {
 		t.Fatalf("decoded %+v", got)
 	}
 }
+
+func TestLeafExpired(t *testing.T) {
+	for _, c := range []struct {
+		epoch, expire, freed uint64
+		want                 bool
+	}{
+		{10, 20, 0, false}, {20, 20, 0, true}, {25, 20, 0, true},
+		{10, 20, 12, false}, {12, 20, 12, true}, {15, 20, 12, true},
+		{21, 20, 30, true}, {19, 20, 30, false},
+	} {
+		if got := LeafExpired(c.epoch, c.expire, c.freed); got != c.want {
+			t.Errorf("epoch %d expire %d freed %d: %v, want %v", c.epoch, c.expire, c.freed, got, c.want)
+		}
+	}
+}

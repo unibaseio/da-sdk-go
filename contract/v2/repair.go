@@ -124,3 +124,45 @@ func (c *ContractManage) RepairReplica(rc types.ReplicaCore, pf []byte) error {
 	}
 	return c.CheckTx(tx.Hash())
 }
+
+// freedAtChunk bounds one freedAtOf call (each ordinal is two storage reads).
+const freedAtChunk = 1024
+
+// FreedAtOf is, for store a's replicas at ordinals ords, the epoch each one's
+// slot was freed (0 = not freed). All zeros on a Piece from before it
+// recorded freedAt.
+func (c *ContractManage) FreedAtOf(a common.Address, ords []uint64) ([]uint64, error) {
+	out := make([]uint64, 0, len(ords))
+	ctx, cancel := context.WithTimeout(context.TODO(), readCallTimeout())
+	defer cancel()
+	pi, err := c.NewPiece(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i < len(ords); i += freedAtChunk {
+		j := min(i+freedAtChunk, len(ords))
+		got, err := pi.FreedAtOf(&bind.CallOpts{From: com.Base, Context: ctx}, a, ords[i:j])
+		if err != nil {
+			if isRevert(err) {
+				return make([]uint64, len(ords)), nil
+			}
+			return nil, err
+		}
+		if len(got) != j-i {
+			return nil, fmt.Errorf("freedAtOf answered %d values for %d ordinals", len(got), j-i)
+		}
+		out = append(out, got...)
+	}
+	return out, nil
+}
+
+// LeafExpired is the epoch-proof rule for one sampled replica, the same as
+// Piece.checkSReplica + EVerify.proveOne on chain: at epoch the replica
+// counts as expired (its leaf is the generator) once its piece expired or,
+// earlier, its slot was freed (freedAt, 0 = never).
+func LeafExpired(epoch, expire, freedAt uint64) bool {
+	if freedAt != 0 && freedAt < expire {
+		expire = freedAt
+	}
+	return epoch >= expire
+}
