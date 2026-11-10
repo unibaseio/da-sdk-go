@@ -236,3 +236,22 @@ func ConfirmPiece(baseUrl string, auth types.Auth, name, proof string) ([]byte, 
 
 	return resByte, nil
 }
+
+// ListRepairs lists the gateway's repair candidates on chain chainType
+// ("" = every chain the gateway scans): slots held by replicas of stores that
+// left. An index only: check each entry on chain before acting on it.
+func ListRepairs(baseUrl, chainType string) ([]types.RepairSlot, error) {
+	u := v1URL(baseUrl, "/v1/repairs")
+	if chainType != "" {
+		u += "?chain=" + url.QueryEscape(chainType)
+	}
+	b, err := Get(context.TODO(), u)
+	if err != nil {
+		return nil, err
+	}
+	var out []types.RepairSlot
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -74,7 +74,10 @@ type GormPiece struct {
 
 type GormReplica struct {
 	gorm.Model
-	Fake      bool
+	Fake bool
+	// Lost: its store left and its slot was freed (Piece.SlotLost); the
+	// shard may since be stored again under the same name (a newer row)
+	Lost      bool
 	Name      string
 	Serial    uint64
 	Size      int64
