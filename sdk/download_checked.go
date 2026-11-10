@@ -37,20 +37,32 @@ func DownloadPieceChecked(baseUrl string, auth types.Auth, name string) (types.P
 	if err != nil {
 		return src.pr.PieceCore, nil, err
 	}
+	res, held, good, err := checkedShards(baseUrl, auth, src)
+	if err != nil {
+		return src.pr.PieceCore, nil, err
+	}
+	return finishChecked(src, res, held, good)
+}
+
+// checkedShards fetches src's shards until they decode to one codeword (see
+// DownloadPieceChecked): the shards (res, by slot), the slots fetched (held)
+// and those that agree (good, ascending).
+func checkedShards(baseUrl string, auth types.Auth, src pieceSource) (res [][]byte, held, good []int, err error) {
 	pr := src.pr
+	name := pr.Name
 	n, k := int(pr.Policy.N), int(pr.Policy.K)
 	rs, err := erasure.NewRS(n, k)
 	if err != nil {
-		return pr.PieceCore, nil, err
+		return nil, nil, nil, err
 	}
 
 	var z bls.Fr
 	if _, err := z.SetRandom(); err != nil {
-		return pr.PieceCore, nil, err
+		return nil, nil, nil, err
 	}
-	res := make([][]byte, n)
+	res = make([][]byte, n)
 	evals := make([]bls.Fr, n)
-	held := make([]int, 0, n)
+	held = make([]int, 0, n)
 	for i := range pr.Replicas {
 		val, err := src.fetch(baseUrl, auth, i)
 		var ev bls.Fr
@@ -68,26 +80,26 @@ func DownloadPieceChecked(baseUrl string, auth types.Auth, name string) (types.P
 		}
 		good, err := decodeShards(rs, held, evals, smallSearch)
 		if err != nil {
-			return pr.PieceCore, nil, err
+			return nil, nil, nil, err
 		}
 		if good != nil {
-			return finishChecked(src, res, held, good)
+			return res, held, good, nil
 		}
 	}
 	if len(held) < k {
-		return pr.PieceCore, nil, fmt.Errorf("piece %s: %d of %d shards fetched, %d needed", name, len(held), n, k)
+		return nil, nil, nil, fmt.Errorf("piece %s: %d of %d shards fetched, %d needed", name, len(held), n, k)
 	}
 	if len(held) == k {
-		return pr.PieceCore, nil, fmt.Errorf("piece %s: only %d shards available, none to check them against", name, k)
+		return nil, nil, nil, fmt.Errorf("piece %s: only %d shards available, none to check them against", name, k)
 	}
-	good, err := decodeShards(rs, held, evals, fullSearch)
+	good, err = decodeShards(rs, held, evals, fullSearch)
 	if err != nil {
-		return pr.PieceCore, nil, err
+		return nil, nil, nil, err
 	}
 	if good == nil {
-		return pr.PieceCore, nil, fmt.Errorf("piece %s: the %d shards fetched do not agree on one codeword", name, len(held))
+		return nil, nil, nil, fmt.Errorf("piece %s: the %d shards fetched do not agree on one codeword", name, len(held))
 	}
-	return finishChecked(src, res, held, good)
+	return res, held, good, nil
 }
 
 // finishChecked rebuilds the piece from the shards that agree (good) and logs
