@@ -123,3 +123,14 @@ func ListEdge(baseUrl string, auth types.Auth, filter string) (types.ListEdgeRes
 	logger.Debug("edge list: ", res)
 	return res, nil
 }
+
+// EdgeNotOnChain is in the gateway's refusal of a store / stream / validator
+// registration from an address that is not an active node of that type on
+// chain: such a node stakes first and registers again (IsEdgeNotOnChain).
+const EdgeNotOnChain = "is not an active node of this type on chain"
+
+// IsEdgeNotOnChain reports whether a registration failed only because the
+// node is not active on chain yet.
+func IsEdgeNotOnChain(err error) bool {
+	return err != nil && strings.Contains(err.Error(), EdgeNotOnChain)
+}
