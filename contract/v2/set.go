@@ -674,12 +674,9 @@ func (c *ContractManage) ProveSum(_ep uint64, coms []bls.G1, _pf []byte) error {
 		_coms[i] = com.G1InSolidity(coms[i])
 	}
 
-	// Unchanged from before N5: an approve precedes proveCom, although
-	// EProof.proveCom itself moves no tokens.
-	if err := c.approvePenalty(ctx, c.EProofAddr); err != nil {
-		return err
-	}
-
+	// No approve: EProof.proveCom / EVerify.proveCom move no tokens. It used to
+	// send one anyway — a second tx per bisection round that could fail or
+	// stall the answer inside its window (audit 2026-10-13 F7).
 	com.Logger.Debug("prove eproof sum: ", c.From(), _ep)
 	return c.sendAndWait(ctx, func(au *bind.TransactOpts) (*etypes.Transaction, error) {
 		return pi.ProveCom(au, _ep, _coms, CurrentProofVersion, _pf)
