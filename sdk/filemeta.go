@@ -241,7 +241,13 @@ func ConfirmPiece(baseUrl string, auth types.Auth, name, proof string) ([]byte, 
 // ("" = every chain the gateway scans): slots held by replicas of stores that
 // left. An index only: check each entry on chain before acting on it.
 func ListRepairs(baseUrl, chainType string) ([]types.RepairSlot, error) {
-	u := v1URL(baseUrl, "/v1/repairs")
+	// one chain parameter: the argument, else the process's chain. (It used
+	// to append its own to v1URL's, giving "?chain=x?chain=x": the gateway
+	// read the chain as "x?chain=x" and every store got an empty list.)
+	if chainType == "" {
+		chainType = chaintype
+	}
+	u := baseUrl + "/v1/repairs"
 	if chainType != "" {
 		u += "?chain=" + url.QueryEscape(chainType)
 	}
